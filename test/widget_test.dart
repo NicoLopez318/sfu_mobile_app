@@ -1,12 +1,102 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart' as http_testing;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sfu_mobile_app/main.dart';
+import 'package:sfu_mobile_app/src/api.dart';
 import 'package:sfu_mobile_app/src/portal.dart';
+import 'package:sfu_mobile_app/src/model.dart';
 import 'package:sfu_mobile_app/src/style.dart';
 
+const int originalTotal = 28500;
+final int discountTotal = (originalTotal * 30 ~/ 100);
+final int remainingTotal = originalTotal - discountTotal;
+
+class _FeeEntry {
+  const _FeeEntry(this.label, this.original);
+  final String label;
+  final int original;
+  int get balance => original - (original * 30 ~/ 100);
+}
+
+final List<_FeeEntry> fees = [
+  _FeeEntry('TUITION FEE', 20000),
+  _FeeEntry('LABORATORY', 5000),
+  _FeeEntry('OTHER FEES', 3500),
+];
+
 void main() {
+  SharedPreferences.setMockInitialValues({});
+
+  api.setClient(http_testing.MockClient((request) async {
+    final path = request.url.path;
+    if (path == '/mobile/cvu/session') {
+      return http.Response(
+        jsonEncode({'csrf': 'test-csrf'}),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    }
+    if (path == '/mobile/cvu/login') {
+      return http.Response(
+        jsonEncode(
+          {'csrf': 'test-csrf', 'signed_in': true, 'email_verified': true},
+        ),
+        200,
+        headers: {
+          'content-type': 'application/json',
+          'set-cookie': 'sessionid=test-session; Path=/; HttpOnly',
+        },
+      );
+    }
+    if (path == '/mobile/cvu/profile') {
+      return http.Response(
+        jsonEncode({'message': 'Unauthorized'}),
+        401,
+        headers: {'content-type': 'application/json'},
+      );
+    }
+    if (path == '/mobile/cvu/logout') {
+      return http.Response('', 204);
+    }
+    if (path == '/mobile/cvu/register') {
+      return http.Response(
+        jsonEncode({
+          'csrf': 'test-csrf',
+          'signed_in': true,
+          'email_verified': true,
+        }),
+        200,
+        headers: {
+          'content-type': 'application/json',
+          'set-cookie': 'sessionid=test-session; Path=/; HttpOnly',
+        },
+      );
+    }
+    if (path == '/mobile/cvu/tuition') {
+      return http.Response(
+        jsonEncode({
+          'tuition_fee': 2000000,
+          'laboratory_fee': 500000,
+          'miscellaneous_fee': 350000,
+          'discount_rate': 30,
+          'total': 2850000,
+          'discount': 855000,
+          'remaining': 1995000,
+          'academic_year': '2026-2027',
+          'semester': '1st Semester',
+        }),
+        200,
+        headers: {'content-type': 'application/json'},
+      );
+    }
+    return http.Response('{}', 400);
+  }));
   Future<void> tap(WidgetTester tester, String label) async {
     final target = find.text(label).last;
     if (find.text(label).evaluate().isEmpty) {
@@ -24,7 +114,9 @@ void main() {
   }
 
   Future<void> open(WidgetTester tester, int page) async {
-    await tester.tap(find.byTooltip('Open navigation'));
+    final scaffoldState = tester.firstState<ScaffoldState>(find.byType(Scaffold));
+    scaffoldState.openEndDrawer();
+    await tester.pumpAndSettle();
     await tester.pumpAndSettle();
     await tap(tester, sections[page].toUpperCase());
   }
@@ -38,7 +130,10 @@ void main() {
   testWidgets('Login enters dashboard directly and logout returns to login', (
     tester,
   ) async {
+    api.clearSession();
     await tester.pumpWidget(const SfuApp());
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
     await tester.enterText(
       find.byType(TextFormField).at(0),
       'student@example.com',
@@ -55,7 +150,9 @@ void main() {
   testWidgets('Sign up validates matching password and opens dashboard', (
     tester,
   ) async {
+    api.clearSession();
     await tester.pumpWidget(const SfuApp());
+    await tester.pumpAndSettle();
     await tap(tester, 'Sign up');
     for (var i = 0; i < 4; i++) {
       await tester.enterText(
@@ -67,10 +164,12 @@ void main() {
     expect(find.text('Passwords do not match'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).at(3), 'sample123');
     await tap(tester, 'Create Account');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
     expect(find.text('Dashboard'), findsOneWidget);
   });
   testWidgets('Settings save and cancel session preferences', (tester) async {
-    await tester.pumpWidget(MaterialApp(theme: sfuTheme, home: const Portal()));
+    await tester.pumpWidget(MaterialApp(theme: sfuTheme, home: Portal(state: AppState())));
     await open(tester, 3);
     await tester.ensureVisible(find.byType(Switch).first);
     await tester.tap(find.byType(Switch).first);
@@ -92,8 +191,10 @@ void main() {
   testWidgets('Personal information edits persist between screens', (
     tester,
   ) async {
-    await tester.pumpWidget(MaterialApp(theme: sfuTheme, home: const Portal()));
+    await tester.pumpWidget(MaterialApp(theme: sfuTheme, home: Portal(state: AppState())));
     await open(tester, 2);
+    await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
     await tap(tester, 'EDIT INFORMATION');
     await tester.enterText(find.byType(TextFormField).first, 'Alex Student');
     await tap(tester, 'Save');
@@ -121,7 +222,7 @@ void main() {
       if (response is PlatformException) throw response;
       return response;
     });
-    await tester.pumpWidget(MaterialApp(theme: sfuTheme, home: const Portal()));
+    await tester.pumpWidget(MaterialApp(theme: sfuTheme, home: Portal(state: AppState())));
     await open(tester, 2);
     expect(
       tester.widget<CircleAvatar>(find.byType(CircleAvatar)).backgroundImage,
@@ -169,7 +270,7 @@ void main() {
               .copyWith(textScaler: const TextScaler.linear(1.4)),
           child: child!,
         ),
-        home: const Portal(),
+        home: Portal(state: AppState()),
       ),
     );
     for (var i = 0; i < 4; i++) {

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sfu_mobile_app/main.dart';
 import 'package:sfu_mobile_app/src/portal.dart';
+import 'package:sfu_mobile_app/src/model.dart';
 import 'package:sfu_mobile_app/src/style.dart';
 
 void main() {
@@ -76,7 +77,7 @@ void main() {
           child: MaterialApp(
             debugShowCheckedModeBanner: false,
             theme: sfuTheme,
-            home: Portal(key: ValueKey(i)),
+            home: Portal(key: ValueKey(i), state: AppState()),
           ),
         ),
       );

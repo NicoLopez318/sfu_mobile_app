@@ -1,10 +1,14 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'api.dart';
+import 'model.dart';
 import 'portal.dart';
 import 'style.dart';
 
 class AuthPage extends StatefulWidget {
-  const AuthPage({super.key});
+  const AuthPage({super.key, this.state});
+  final AppState? state;
   @override
   State<AuthPage> createState() => _AuthPageState();
 }
@@ -15,7 +19,41 @@ class _AuthPageState extends State<AuthPage> {
       username = TextEditingController(),
       password = TextEditingController(),
       confirm = TextEditingController();
-  bool signup = false, hidden = true, remember = false;
+  bool signup = false, hidden = true, remember = false, busy = false;
+  String? _error;
+  SharedPreferences? _prefs;
+
+  static const _rememberKey = 'remember_me';
+  static const _rememberedEmailKey = 'remembered_email';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRememberMe();
+  }
+
+  Future<void> _loadRememberMe() async {
+    _prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      remember = _prefs?.getBool(_rememberKey) ?? false;
+      final saved = _prefs?.getString(_rememberedEmailKey);
+      if (saved != null && saved.isNotEmpty) {
+        email.text = saved;
+      }
+    });
+  }
+
+  Future<void> _saveRememberMe() async {
+    if (_prefs == null) return;
+    await _prefs?.setBool(_rememberKey, remember);
+    if (remember) {
+      await _prefs?.setString(_rememberedEmailKey, email.text.trim());
+    } else {
+      await _prefs?.remove(_rememberedEmailKey);
+    }
+  }
+
   @override
   void dispose() {
     for (final c in [email, username, password, confirm]) {
@@ -109,7 +147,7 @@ class _AuthPageState extends State<AuthPage> {
   );
   Widget action(
     String text,
-    VoidCallback onTap, {
+    VoidCallback? onTap, {
     double? width,
     double height = 47,
   }) => SizedBox(
@@ -131,6 +169,174 @@ class _AuthPageState extends State<AuthPage> {
       child: Text(text, textAlign: TextAlign.center),
     ),
   );
+
+  Future<void> _submit() async {
+    if (!form.currentState!.validate()) return;
+
+    setState(() {
+      busy = true;
+      _error = null;
+    });
+
+    if (signup) {
+      final result = await api.register(
+        email: email.text.trim(),
+        username: username.text.trim(),
+        password: password.text,
+      );
+
+      if (!mounted) return;
+      setState(() => busy = false);
+
+      if (result.signedIn || result.challengeRequired) {
+        await _saveRememberMe();
+        if (result.challengeRequired) {
+          setState(() => _error = 'A verification challenge was sent to your email. Please check your inbox.');
+        } else {
+          _openApp();
+        }
+        return;
+      }
+
+      setState(() {
+        _error = result.error ?? 'Unable to create account. Please try again.';
+      });
+      return;
+    }
+
+    final result = await api.login(
+      login: email.text.trim(),
+      password: password.text,
+      remember: remember,
+    );
+
+    if (!mounted) return;
+
+    if (result.challengeRequired) {
+      setState(() => busy = false);
+      setState(() => _error = 'A verification challenge was sent to your email. Please check your inbox.');
+      return;
+    }
+
+    if (result.signedIn) {
+      await _saveRememberMe();
+      _openApp();
+      return;
+    }
+
+    setState(() {
+      busy = false;
+      _error = result.error ?? 'Unable to sign in. Please try again.';
+    });
+  }
+
+  void _openApp() {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => Portal(state: widget.state!),
+      ),
+    );
+  }
+
+  Future<void> _forgotPassword() async {
+    final emailCtrl = TextEditingController(text: email.text);
+    final formKey = GlobalKey<FormState>();
+    String? dialogError;
+    bool sending = false;
+    bool sent = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Forgot password'),
+          content: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!sent) ...[
+                  const Text(
+                    'A reset link will be sent to your email address.',
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
+                    autofocus: true,
+                    decoration: const InputDecoration(labelText: 'Email'),
+                    validator: (v) {
+                      if (v == null || v.trim().isEmpty) return 'Email is required';
+                      if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v.trim())) return 'Enter a valid email';
+                      return null;
+                    },
+                  ),
+                ] else ...[
+                  const Text(
+                    'If an account exists for this email, a password reset link has been sent.',
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+                if (dialogError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      dialogError!,
+                      style: const TextStyle(color: Color(0xFFFF6A6A)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            if (!sent)
+              TextButton(
+                onPressed: sending ? null : () => Navigator.pop(dialogContext),
+                child: const Text('Close'),
+              ),
+            if (sent)
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Done'),
+              ),
+            if (!sent)
+              FilledButton(
+                onPressed: sending
+                    ? null
+                    : () async {
+                        if (!formKey.currentState!.validate()) return;
+                        setDialogState(() {
+                          sending = true;
+                          dialogError = null;
+                        });
+                        final result = await api.forgotPassword(
+                          email: emailCtrl.text.trim(),
+                        );
+                        if (!dialogContext.mounted) return;
+                        setDialogState(() => sending = false);
+                        if (result.ok) {
+                          setDialogState(() => sent = true);
+                        } else {
+                          setDialogState(() {
+                            dialogError = result.error ?? 'Unable to send reset link.';
+                          });
+                        }
+                      },
+                child: sending
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Send'),
+              ),
+          ],
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    emailCtrl.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Theme(
@@ -247,10 +453,7 @@ class _AuthPageState extends State<AuthPage> {
                   ],
                 ),
                 TextButton(
-                  onPressed: () => notice(
-                    context,
-                    'Password recovery requires a connected account service.',
-                  ),
+                  onPressed: busy ? null : _forgotPassword,
                   style: TextButton.styleFrom(
                     padding: EdgeInsets.zero,
                     foregroundColor: Colors.white,
@@ -264,13 +467,20 @@ class _AuthPageState extends State<AuthPage> {
             ),
             const SizedBox(height: 40),
           ],
-          action(signup ? 'Create Account' : 'Log in', () {
-            if (form.currentState!.validate()) {
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute<void>(builder: (_) => const Portal()),
-              );
-            }
-          }),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Text(
+                _error!,
+                style: const TextStyle(
+                  color: Color(0xFFFF6A6A),
+                  fontSize: 12,
+                  fontFamily: 'Roboto',
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          action(signup ? 'Create Account' : 'Log in', busy ? null : () { _submit(); }),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 10),
             child: Text(
@@ -280,7 +490,7 @@ class _AuthPageState extends State<AuthPage> {
             ),
           ),
           OutlinedButton.icon(
-            onPressed: () => notice(
+            onPressed: busy ? null : () => notice(
               context,
               'Google sign-in requires account services. Use the email form for this preview.',
             ),

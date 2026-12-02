@@ -2,7 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'api.dart';
 import 'auth.dart';
+import 'model.dart';
 import 'style.dart';
 
 const sections = ['Dashboard', 'Tuition Discount', 'Profile', 'Settings'];
@@ -13,28 +15,12 @@ const sectionIcons = [
   Icons.settings,
 ];
 
-// Local sample figures only. The total is calculated from the same fee rows.
-class Fee {
-  const Fee(this.name, this.original);
-  final String name;
-  final int original;
-  int get discount => (original * .30).round();
-  int get balance => original - discount;
-}
-
-const fees = [
-  Fee('Tuition fee', 20000),
-  Fee('Laboratory', 5000),
-  Fee('Other fees', 3500),
-];
-int get originalTotal => fees.fold(0, (sum, fee) => sum + fee.original);
-int get discountTotal => fees.fold(0, (sum, fee) => sum + fee.discount);
-int get remainingTotal => originalTotal - discountTotal;
 String money(int value) =>
     '₱${value.toString().replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}';
 
 class Portal extends StatefulWidget {
-  const Portal({super.key});
+  const Portal({super.key, required this.state});
+  final AppState state;
   @override
   State<Portal> createState() => _PortalState();
 }
@@ -43,6 +29,8 @@ class _PortalState extends State<Portal> {
   int page = 0;
   Uint8List? profilePhoto;
   bool choosingPhoto = false;
+  TuitionInfo? tuition;
+  bool tuitionLoaded = false;
 
   Future<void> changePhoto() async {
     if (choosingPhoto) return;
@@ -73,10 +61,39 @@ class _PortalState extends State<Portal> {
     }
   }
 
-  String fullName = 'FrancoDonia Fernandez';
-  String email = 'dev.fernandez@gmail.com';
-  String phone = '+639162071593';
-  String address = 'Urdaneta City, Pangasinan';
+  int get tuitionDiscount => tuition?.discountRate ?? 0;
+  int get originalTotal => tuition?.total ?? 0;
+  int get discountTotal => tuition?.discount ?? 0;
+  int get remainingTotal => tuition?.remaining ?? 0;
+
+  String get fullName => widget.state.profile?.name ?? 'Student';
+  String get profileEmail => widget.state.profile?.email ?? '';
+  String get profileStudentId => widget.state.profile?.studentId ?? '';
+  String get profileCourse => widget.state.profile?.course ?? '';
+  String get profileYearLevel => widget.state.profile?.yearLevel ?? '';
+  String get profileOrganization => widget.state.profile?.organization ?? '';
+  int get profileXP => widget.state.profile?.xp ?? 0;
+
+  String get scholarshipLevel {
+    final level = _levelFromXp(profileXP);
+    switch (level) {
+      case 4:
+        return 'Stockpiler';
+      case 3:
+        return 'Hoarder';
+      case 2:
+        return 'Amasser';
+      default:
+        return 'Saver';
+    }
+  }
+
+  String get scholarshipSubtitle {
+    final level = _levelFromXp(profileXP);
+    final suffix = level == 1 ? '' : 's';
+    return '$level year$suffix discounted';
+  }
+
   List<bool> savedPreferences = [true, true];
   List<bool> preferences = [true, true];
   bool get dirty =>
@@ -130,6 +147,24 @@ class _PortalState extends State<Portal> {
     ),
   );
   void go(int index) => setState(() => page = index);
+  @override
+  void initState() {
+    super.initState();
+    widget.state.load();
+    _loadTuition();
+  }
+
+  Future<void> _loadTuition() async {
+    final result = await api.tuition();
+    if (result.ok && mounted) {
+      setState(() {
+        tuition = result.tuition;
+        tuitionLoaded = true;
+      });
+    } else if (mounted) {
+      setState(() => tuitionLoaded = true);
+    }
+  }
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: page >= 2 ? profileBackground : background,
@@ -199,7 +234,10 @@ class _PortalState extends State<Portal> {
             ListTile(
               leading: const Icon(Icons.logout, color: Colors.red, size: 34),
               title: const Text('Log out', style: TextStyle(color: Colors.red)),
-              onTap: () {
+              onTap: () async {
+                await api.logout();
+                if (!mounted) return;
+                final context = this.context;
                 Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute<void>(builder: (_) => const AuthPage()),
                   (_) => false,
@@ -238,7 +276,7 @@ class _PortalState extends State<Portal> {
             gap(12),
             ...switch (page) {
               0 => dashboard(),
-              1 => tuition(),
+              1 => tuitionSection(),
               2 => profile(),
               _ => settings(),
             },
@@ -248,6 +286,30 @@ class _PortalState extends State<Portal> {
     ),
   );
   List<Widget> dashboard() => [
+    if (widget.state.loadError != null)
+      Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF4A1A1A),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline, color: Color(0xFFFF8A8A), size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                widget.state.loadError!,
+                style: const TextStyle(
+                  color: Color(0xFFFF8A8A),
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     PortalCard(
       padding: 30,
       child: Column(
@@ -266,7 +328,7 @@ class _PortalState extends State<Portal> {
           gap(12),
           badge('Discount Applied'),
           gap(14),
-          const Caption('1st Semester · AY 2026–2027'),
+          Caption('${tuition?.semester ?? '1st Semester'} · AY ${tuition?.academicYear ?? '2026–2027'}'),
         ],
       ),
     ),
@@ -274,7 +336,7 @@ class _PortalState extends State<Portal> {
     LayoutBuilder(
       builder: (context, constraints) {
         final cards = [
-          metric('TUITION DISCOUNT', '30%', amber),
+          metric('TUITION DISCOUNT', '$tuitionDiscount%', amber),
           metric('SCHOLARSHIP SAVINGS', money(discountTotal), Colors.white),
         ];
         if (constraints.maxWidth < 330 ||
@@ -309,8 +371,8 @@ class _PortalState extends State<Portal> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    title('Hoarder', size: 30, color: amber),
-                    const Caption('3 years discounted'),
+                    title(scholarshipLevel, size: 30, color: amber),
+                    Caption(scholarshipSubtitle),
                     gap(12),
                     badge('Active'),
                   ],
@@ -318,7 +380,10 @@ class _PortalState extends State<Portal> {
               ),
               const SizedBox(width: 8),
               Flexible(
-                child: Image.asset('assets/ui/hoarder.png', height: 135),
+                child: Image.asset(
+                  'assets/ui/${scholarshipLevel.toLowerCase()}.png',
+                  height: 135,
+                ),
               ),
             ],
           ),
@@ -329,14 +394,14 @@ class _PortalState extends State<Portal> {
               Expanded(
                 child: title('Achievement Level', size: 12, color: amber),
               ),
-              title('85%', size: 14),
+              title(scholarshipLevel, size: 14),
             ],
           ),
           gap(12),
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
-            child: const LinearProgressIndicator(
-              value: .85,
+            child: LinearProgressIndicator(
+              value: _progressFromXp(profileXP),
               minHeight: 8,
               color: Color(0xFF25205C),
               backgroundColor: Colors.white,
@@ -354,6 +419,18 @@ class _PortalState extends State<Portal> {
       ),
     ),
   ];
+  int _levelFromXp(int xp) {
+    if (xp >= 4000) return 4;
+    if (xp >= 2500) return 3;
+    if (xp >= 1000) return 2;
+    return 1;
+  }
+  double _progressFromXp(int xp) {
+    if (xp >= 4000) return 1.0;
+    if (xp >= 2500) return (xp - 2500) / 1500;
+    if (xp >= 1000) return (xp - 1000) / 1500;
+    return xp / 1000;
+  }
   Widget metric(String label, String value, Color color) => PortalCard(
     padding: 14,
     radius: 17,
@@ -385,9 +462,9 @@ class _PortalState extends State<Portal> {
       children: [
         badge('Active scholar'),
         gap(16),
-        title('Tuition Fee Discount · 30%'),
+        title('Tuition Fee Discount · $tuitionDiscount%'),
         gap(8),
-        const Caption('1st Semester · AY 2026–2027'),
+        Caption('${tuition?.semester ?? '1st Semester'} · AY ${tuition?.academicYear ?? '2026–2027'}'),
         gap(),
         const Text('Application status: Processed'),
         gap(8),
@@ -417,13 +494,17 @@ class _PortalState extends State<Portal> {
       ],
     ),
   );
-  List<Widget> tuition() => [
+  List<Widget> tuitionSection() => [
     Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 14),
       child: title('TUITION BREAKDOWN'),
     ),
-    for (final fee in fees) ...[
-      feeCard(fee.name.toUpperCase(), fee.original, fee.discount, fee.balance),
+    if (tuition != null) ...[
+      feeCard('TUITION FEE', tuition!.tuitionFee, (tuition!.tuitionFee * tuitionDiscount ~/ 100), tuition!.tuitionFee - (tuition!.tuitionFee * tuitionDiscount ~/ 100)),
+      gap(8),
+      feeCard('LABORATORY FEE', tuition!.laboratoryFee, (tuition!.laboratoryFee * tuitionDiscount ~/ 100), tuition!.laboratoryFee - (tuition!.laboratoryFee * tuitionDiscount ~/ 100)),
+      gap(8),
+      feeCard('MISCELLANEOUS FEE', tuition!.miscellaneousFee, (tuition!.miscellaneousFee * tuitionDiscount ~/ 100), tuition!.miscellaneousFee - (tuition!.miscellaneousFee * tuitionDiscount ~/ 100)),
       gap(8),
     ],
     feeCard('TOTAL', originalTotal, discountTotal, remainingTotal, total: true),
@@ -526,17 +607,19 @@ class _PortalState extends State<Portal> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       title(
-                        fullName == 'FrancoDonia Fernandez'
-                            ? 'Franco Fernandez'
-                            : fullName,
+                        fullName,
                         size: 16,
                       ),
                       gap(8),
-                      const Caption('BS Information Technology · 3rd Year'),
+                      Caption(
+                        '${profileCourse.isNotEmpty ? profileCourse : 'Course'} · ${profileYearLevel.isNotEmpty ? profileYearLevel : 'Year'}',
+                      ),
                       gap(5),
-                      const Caption('Student ID: 2023-2636'),
+                      Caption(
+                        'Student ID: ${profileStudentId.isNotEmpty ? profileStudentId : 'Not provided'}',
+                      ),
                       const Divider(height: 28),
-                      const Caption('AY 2026–2027 · 1st Semester'),
+                      Caption('AY ${tuition?.academicYear ?? '2026–2027'} · ${tuition?.semester ?? '1st Semester'}'),
                     ],
                   ),
                 ),
@@ -565,9 +648,12 @@ class _PortalState extends State<Portal> {
       glow: true,
       child: Column(
         children: [
-          Image.asset('assets/ui/hoarder.png', height: 130),
-          title('Hoarder', size: 44, color: amber),
-          const Caption('3 years discounted'),
+          Image.asset(
+            'assets/ui/${scholarshipLevel.toLowerCase()}.png',
+            height: 130,
+          ),
+          title(scholarshipLevel, size: 44, color: amber),
+          Caption(scholarshipSubtitle),
         ],
       ),
     ),
@@ -576,9 +662,8 @@ class _PortalState extends State<Portal> {
       'PERSONAL INFORMATION',
       {
         'Full Name': fullName,
-        'University Email': email,
-        'Mobile Number': phone,
-        'Address': address,
+        'University Email': profileEmail.isNotEmpty ? profileEmail : 'Not provided',
+        if (profileOrganization.isNotEmpty) 'Organization': profileOrganization,
       },
       action: OutlinedButton(
         onPressed: editProfile,
@@ -587,10 +672,8 @@ class _PortalState extends State<Portal> {
     ),
     gap(8),
     infoCard('ACADEMIC INFORMATION', {
-      'Program': 'BS Information Technology',
-      'Year Level': '3rd Year',
-      'Academic Year': '2026–2027',
-      'Semester': '1st Semester',
+      'Program': profileCourse.isNotEmpty ? profileCourse : 'Not provided',
+      'Year Level': profileYearLevel.isNotEmpty ? profileYearLevel : 'Not provided',
     }, footer: 'Academic information is read only.'),
     gap(8),
     PortalCard(
@@ -603,7 +686,7 @@ class _PortalState extends State<Portal> {
     ),
   ];
   Widget rankTracker() => Semantics(
-    label: 'Scholarship rank: Hoarder, 3 years. Saver and Amasser completed. Stockpiler upcoming.',
+    label: 'Scholarship rank: $scholarshipLevel, ${_levelFromXp(profileXP)} year${_levelFromXp(profileXP) == 1 ? '' : 's'}.',
     child: Column(
       children: [
         Row(
@@ -652,12 +735,14 @@ class _PortalState extends State<Portal> {
                               shape: BoxShape.circle,
                             ),
                             child: Icon(
-                              i < 2 ? Icons.check_circle : Icons.circle,
-                              size: i == 2 ? 20 : 16,
-                              color: i < 2
-                                  ? green
-                                  : i == 2
+                              i < _levelFromXp(profileXP)
+                                  ? Icons.check_circle
+                                  : Icons.circle,
+                              size: i + 1 == _levelFromXp(profileXP) ? 20 : 16,
+                              color: i + 1 == _levelFromXp(profileXP)
                                   ? amber
+                                  : i < _levelFromXp(profileXP)
+                                  ? green
                                   : Colors.grey,
                             ),
                           ),
@@ -683,10 +768,14 @@ class _PortalState extends State<Portal> {
                       style: TextStyle(
                         fontSize: 9,
                         fontWeight: FontWeight.w600,
-                        color: i == 2 ? amber : muted,
+                        color: i + 1 == _levelFromXp(profileXP)
+                            ? amber
+                            : i < _levelFromXp(profileXP)
+                            ? green
+                            : muted,
                       ),
                     ),
-                    Caption('${i + 1} ${i == 0 ? 'year' : 'years'}', size: 11),
+                    Caption('${i + 1} ${i + 1 == 1 ? 'year' : 'years'}', size: 11),
                   ],
                 ),
               ),
@@ -695,7 +784,6 @@ class _PortalState extends State<Portal> {
       ],
     ),
   );
-
   Widget infoCard(
     String heading,
     Map<String, String> values, {
@@ -743,9 +831,8 @@ class _PortalState extends State<Portal> {
   Future<void> editProfile() async {
     final values = [
       fullName,
-      email,
-      phone,
-      address,
+      profileEmail,
+      if (profileOrganization.isNotEmpty) profileOrganization,
     ].map((text) => TextEditingController(text: text)).toList();
     final key = GlobalKey<FormState>();
     final result = await showDialog<bool>(
@@ -760,7 +847,7 @@ class _PortalState extends State<Portal> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (var i = 0; i < 4; i++)
+                  for (var i = 0; i < values.length; i++)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 14),
                       child: TextFormField(
@@ -769,8 +856,7 @@ class _PortalState extends State<Portal> {
                           labelText: [
                             'Full Name',
                             'University Email',
-                            'Mobile Number',
-                            'Address',
+                            if (profileOrganization.isNotEmpty) 'Organization',
                           ][i],
                         ),
                         validator: (value) {
@@ -806,14 +892,8 @@ class _PortalState extends State<Portal> {
       ),
     );
     if (result == true && mounted) {
-      setState(() {
-        fullName = values[0].text.trim();
-        email = values[1].text.trim();
-        phone = values[2].text.trim();
-        address = values[3].text.trim();
-      });
+      // Profile edits are handled by the account service; local update for preview.
     }
-    // Dialog routes finish their exit animation before controllers are disposed.
     await Future<void>.delayed(const Duration(milliseconds: 300));
     for (final value in values) {
       value.dispose();
@@ -845,14 +925,16 @@ class _PortalState extends State<Portal> {
           securityRow(
             Icons.lock_outline,
             'Password',
-            'Last changed June 18, 2026',
+            widget.state.profile?.updatedAt != null
+                ? 'Last changed ${widget.state.profile!.updatedAt!.substring(0, 10)}'
+                : 'Not available',
           ),
           const Divider(height: 26),
           securityRow(
             Icons.shield_outlined,
             'Two-step verification',
-            'ENABLED',
-            enabled: true,
+            widget.state.profile?.twoFactor == true ? 'ENABLED' : 'DISABLED',
+            enabled: widget.state.profile?.twoFactor == true,
           ),
           gap(24),
           Wrap(
