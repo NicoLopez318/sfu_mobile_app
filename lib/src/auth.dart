@@ -191,7 +191,13 @@ class _AuthPageState extends State<AuthPage> {
       if (result.signedIn || result.challengeRequired) {
         await _saveRememberMe();
         if (result.challengeRequired) {
-          setState(() => _error = 'A verification challenge was sent to your email. Please check your inbox.');
+          await _verifyChallenge();
+        } else if (!result.emailVerified) {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => AuthPage(state: widget.state!),
+            ),
+          );
         } else {
           _openApp();
         }
@@ -214,12 +220,24 @@ class _AuthPageState extends State<AuthPage> {
 
     if (result.challengeRequired) {
       setState(() => busy = false);
-      setState(() => _error = 'A verification challenge was sent to your email. Please check your inbox.');
+      await _verifyChallenge();
       return;
     }
 
     if (result.signedIn) {
       await _saveRememberMe();
+      await widget.state?.load();
+      if (!mounted) return;
+      if (widget.state?.profile?.emailVerified == true) {
+        _openApp();
+      } else {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => AuthPage(state: widget.state!),
+          ),
+        );
+        return;
+      }
       _openApp();
       return;
     }
@@ -236,6 +254,104 @@ class _AuthPageState extends State<AuthPage> {
         builder: (_) => Portal(state: widget.state!),
       ),
     );
+  }
+
+  Future<void> _verifyChallenge() async {
+    final code = TextEditingController();
+    final form = GlobalKey<FormState>();
+    String? dialogError;
+    bool sending = false;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Two-factor authentication'),
+          content: Form(
+            key: form,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Enter the 6-digit sign-in code sent to your email.',
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: code,
+                  autofocus: true,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  decoration: const InputDecoration(labelText: 'Code'),
+                  validator: (value) {
+                    if ((value ?? '').trim().length != 6) {
+                      return 'Enter the 6-digit code';
+                    }
+                    return null;
+                  },
+                ),
+                if (dialogError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      dialogError!,
+                      style: const TextStyle(color: Color(0xFFFF6A6A)),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: sending ? null : () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: sending
+                  ? null
+                  : () async {
+                      if (!form.currentState!.validate()) return;
+                      setDialogState(() {
+                        sending = true;
+                        dialogError = null;
+                      });
+                      final result = await api.challenge(code.text.trim());
+                      if (!dialogContext.mounted) return;
+                      if (result.signedIn) {
+                        Navigator.pop(dialogContext);
+                        await _saveRememberMe();
+                        if (!result.emailVerified) {
+                          Navigator.of(context).pushReplacement(
+                            MaterialPageRoute<void>(
+                              builder: (_) => AuthPage(state: widget.state!),
+                            ),
+                          );
+                          return;
+                        }
+                        _openApp();
+                      } else {
+                        setDialogState(() {
+                          sending = false;
+                          dialogError =
+                              result.error ?? 'Incorrect or expired code.';
+                        });
+                      }
+                    },
+              child: sending
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Verify'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    code.dispose();
   }
 
   Future<void> _forgotPassword() async {

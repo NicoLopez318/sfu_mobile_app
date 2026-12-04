@@ -59,12 +59,13 @@ class ApiClient {
   }
 
   /// Loads the CSRF token and session cookie if they are not present yet.
+  /// Loads the CSRF token and session cookie if they are not present yet.
+  /// Always refreshes to avoid CSRF token mismatch after session regeneration.
   Future<void> _primeCsrf() async {
-    if (_csrf != null && _cookies.isNotEmpty) return;
     final response = await _client
         .get(
           Uri.parse('$apiBaseUrl/mobile/cvu/session'),
-          headers: {'Accept': 'application/json'},
+          headers: const <String, String>{'Accept': 'application/json'},
         )
         .timeout(_timeout);
     _storeCookies(response);
@@ -549,6 +550,47 @@ class ApiClient {
     }
   }
 
+  /// Completes the two-factor challenge after a successful password step.
+  Future<AuthResult> challenge(String code) async {
+    try {
+      await _primeCsrf();
+      final response = await _client
+          .post(
+            Uri.parse('$apiBaseUrl/mobile/cvu/challenge'),
+            headers: _jsonHeaders(),
+            body: jsonEncode(<String, dynamic>{
+              'code': code,
+            }),
+          )
+          .timeout(_timeout);
+      _storeCookies(response);
+      return _interpret(response);
+    } catch (error) {
+      return AuthResult.failure(_networkMessage(error) ?? 'Network error.');
+    }
+  }
+
+  /// Resends the email verification link.
+  Future<AuthResult> resendVerification() async {
+    try {
+      await _primeCsrf();
+      final response = await _client
+          .post(
+            Uri.parse('$apiBaseUrl/mobile/cvu/resend-verification'),
+            headers: _headers(),
+          )
+          .timeout(_timeout);
+      _storeCookies(response);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return const AuthResult.ok();
+      }
+      final body = _decode(response);
+      return AuthResult.failure(body?['message'] ?? 'Unable to resend verification email.');
+    } catch (error) {
+      return AuthResult.failure(_networkMessage(error) ?? 'Network error.');
+    }
+  }
+
   /// Invalidates the server session and clears the local cookie/CSRF state.
   Future<void> logout() async {
     try {
@@ -560,6 +602,71 @@ class ApiClient {
       // Ignore network failures: the local session is cleared regardless.
     }
     await clearSession();
+  }
+
+  Future<MobilePost?> createPost(String bodyText) async {
+    try {
+      await _primeCsrf();
+      final response = await _client
+          .post(
+            Uri.parse('$apiBaseUrl/mobile/cvu/posts'),
+            headers: _jsonHeaders(),
+            body: jsonEncode(<String, dynamic>{'body': bodyText}),
+          )
+          .timeout(_timeout);
+      _storeCookies(response);
+      final body = _decode(response);
+      if (response.statusCode >= 200 && response.statusCode < 300 && body != null) {
+        return MobilePost.fromJson(body);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Submits time-in/time-out attendance evidence to POST /mobile/cvu/clock.
+  Future<bool> clock({required String type, String? evidencePath}) async {
+    try {
+      await _primeCsrf();
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$apiBaseUrl/mobile/cvu/clock'),
+      );
+      request.headers.addAll(_headers());
+      request.fields['type'] = type;
+      if (evidencePath != null && evidencePath.isNotEmpty) {
+        request.files.add(await http.MultipartFile.fromPath('evidence', evidencePath));
+      }
+      final streamed = await request.send().timeout(_timeout);
+      final response = await http.Response.fromStream(streamed);
+      _storeCookies(response);
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Submits a duty journal entry to POST /mobile/cvu/journal.
+  Future<bool> journal({required int assignmentId, required String module, required String answer}) async {
+    try {
+      await _primeCsrf();
+      final response = await _client
+          .post(
+            Uri.parse('$apiBaseUrl/mobile/cvu/journal'),
+            headers: _jsonHeaders(),
+            body: jsonEncode(<String, dynamic>{
+              'assignment_id': assignmentId,
+              'module': module,
+              'answer': answer,
+            }),
+          )
+          .timeout(_timeout);
+      _storeCookies(response);
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    }
   }
 }
 

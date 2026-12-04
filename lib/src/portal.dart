@@ -637,7 +637,7 @@ class _PortalState extends State<Portal> {
                 icon: const Icon(Icons.add_a_photo_outlined, size: 16),
                 label: Text(choosingPhoto ? 'Opening?' : 'Change Photo'),
               ),
-              badge('Active Scholar'),
+              if (tuitionDiscount > 0) badge('Active Scholar'),
             ],
           ),
         ],

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sfu_mobile_app/main.dart';
 import 'package:sfu_mobile_app/src/portal.dart';
 import 'package:sfu_mobile_app/src/model.dart';
@@ -23,6 +24,7 @@ void main() {
     await (FontLoader(
       'MaterialIcons',
     )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    SharedPreferences.setMockInitialValues({});
   });
   testWidgets('Render all seven SFU designs', (tester) async {
     tester.view.devicePixelRatio = 1;
